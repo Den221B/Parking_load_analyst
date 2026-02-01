@@ -75,8 +75,8 @@ This approach improves robustness and allows easy adaptation to different parkin
 
 ## Data and Configuration
 
-### Simulation Data (`backend/data`)
-The `backend/data` directory contains a single day of observations, organized by camera.
+### Simulation Data (`data`)
+The `data` directory contains a single day of observations, organized by camera.
 Each camera has its own folder with a sequence of images used to simulate a video stream in autonomous mode.
 
 ### Camera Configurations (`backend/configs`)
