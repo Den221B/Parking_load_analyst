@@ -1,0 +1,43 @@
+version: "3.8"
+
+services:
+  inference:
+    build: ./inference
+    image: parking-infer:latest
+    ports:
+      - "8000:8000"
+    gpus: all
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: parking-backend:latest
+    container_name: parking-backend
+    ports:
+      - "8001:8001"
+    environment:
+      - INFERENCE_URL=http://inference:8000
+      - SIM_DATA_DIR=/data/day1
+      - CONFIG_DIR=/app/configs
+      - DEFAULT_ORIG_W=2592
+      - DEFAULT_ORIG_H=1944
+    volumes:
+      - ./backend/configs:/app/configs:ro
+      - ./data:/data:ro
+    depends_on:
+      - inference
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_BACKEND_URL: http://localhost:8001
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    restart: unless-stopped
