@@ -1,56 +1,56 @@
 # Parking Load Analyst
 
-Система анализа загруженности парковки на основе компьютерного зрения.
+A computer vision system for parking occupancy analysis.
 
-Определяет занятость парковочных мест по изображениям с камер видеонаблюдения: детектирует транспортные средства (YOLOv5mu), вычисляет перекрытие с размеченными слотами, агрегирует метрики, визуализирует результаты и генерирует отчёты.
+The project determines whether parking spaces are occupied using images from surveillance cameras: it detects vehicles with YOLOv5mu, computes overlap with predefined parking slots, aggregates metrics, visualizes results, and generates reports.
 
-**Accuracy на тестовой выборке: 98.42%** (Precision 98.29%, Recall 98.90%, F1 98.60%)
+**Test set accuracy: 98.42%** (Precision 98.29%, Recall 98.90%, F1 98.60%)
 
 ---
 
-## Структура проекта
+## Project Structure
 
-```
+```text
 Parking_project_fs/
-├── backend/                # Backend-сервис (FastAPI, :8001)
+├── backend/                # Backend service (FastAPI, :8001)
 │   ├── app/
 │   │   ├── main.py         # REST API, Prometheus, SSE
 │   │   ├── core.py         # Simulation loop, call_inference, SSE publish
 │   │   ├── state.py        # In-memory state: metrics, configs, sys_metrics
-│   │   ├── config_io.py    # Загрузка CSV конфигураций камер
-│   │   └── report.py       # Генерация PDF-отчётов (ReportLab + matplotlib)
-│   ├── configs/            # CSV-конфигурации парковочных мест (9 камер, 320 слотов)
+│   │   ├── config_io.py    # Camera CSV configuration loading
+│   │   └── report.py       # PDF report generation (ReportLab + matplotlib)
+│   ├── configs/            # Parking slot CSV configurations (9 cameras, 320 slots)
 │   ├── Dockerfile
 │   └── requirements.txt
 │
-├── inference/              # Inference-сервис (FastAPI + YOLO, :8000)
+├── inference/              # Inference service (FastAPI + YOLO, :8000)
 │   ├── app/
-│   │   ├── main.py         # API: POST /infer, GET /health, warmup при старте
-│   │   ├── infer.py        # YOLO детекция + overlap + аннотация
-│   │   ├── geometry.py     # Математика: rescale, overlap_frac_slot
-│   │   └── config.py       # Пороги: model, conf, iou, thr, imgsz
+│   │   ├── main.py         # API: POST /infer, GET /health, startup warmup
+│   │   ├── infer.py        # YOLO detection + overlap + annotation
+│   │   ├── geometry.py     # Math utilities: rescale, overlap_frac_slot
+│   │   └── config.py       # Thresholds: model, conf, iou, thr, imgsz
 │   ├── Dockerfile
 │   └── requirements.txt
 │
-├── frontend/               # Web-интерфейс (Next.js 14 + React + TypeScript, :3000)
+├── frontend/               # Web UI (Next.js 14 + React + TypeScript, :3000)
 │   ├── app/
-│   │   └── page.tsx        # Корневой компонент, глобальный SSE, 4 вкладки
+│   │   └── page.tsx        # Root component, global SSE, 4 tabs
 │   └── src/
 │       ├── components/
-│       │   ├── InteractivePanel.tsx   # Загрузка фото → обработка → результат
-│       │   ├── SimulationPanel.tsx    # Start/Stop симуляции, live-картинка
-│       │   ├── MetricsPanel.tsx       # Графики occupancy, PDF-отчёт
-│       │   ├── MonitoringPanel.tsx    # Системные метрики: latency, ошибки, uptime
-│       │   ├── TopTabs.tsx            # Переключатель вкладок
-│       │   └── CameraSelector.tsx     # Выбор камеры
+│       │   ├── InteractivePanel.tsx   # Image upload → processing → result
+│       │   ├── SimulationPanel.tsx    # Start/Stop simulation, live image
+│       │   ├── MetricsPanel.tsx       # Occupancy charts, PDF report
+│       │   ├── MonitoringPanel.tsx    # System metrics: latency, errors, uptime
+│       │   ├── TopTabs.tsx            # Tab switcher
+│       │   └── CameraSelector.tsx     # Camera selector
 │       └── lib/
-│           ├── api.ts       # HTTP-обёртки (fetch)
-│           └── types.ts     # TypeScript-типы
+│           ├── api.ts       # HTTP wrappers (fetch)
+│           └── types.ts     # TypeScript types
 │
-├── data/day1/              # Данные для симуляции (кадры по камерам)
+├── data/day1/              # Simulation data (frames grouped by camera)
 ├── notebooks/
-│   └── experiments.ipynb   # Эксперименты: подбор модели и порогов (ЛР3)
-├── docs/                   # Отчёты по лабораторным работам
+│   └── experiments.ipynb   # Experiments: model and threshold tuning (Lab 3)
+├── docs/                   # Laboratory reports
 │   ├── lab1_report.md
 │   ├── lab2_report.md
 │   ├── lab3_report.md
@@ -63,155 +63,177 @@ Parking_project_fs/
 
 ---
 
-## Архитектура
+## Architecture
 
-Три микросервиса в Docker Compose:
+The system consists of three microservices orchestrated with Docker Compose:
 
-```
+```text
 Frontend (:3000)  ←— HTTP REST + SSE —→  Backend (:8001)  ←— POST /infer —→  Inference (:8000)
    Next.js                                  FastAPI                             FastAPI + YOLOv5mu
-   React + Recharts                         Оркестрация                         Детекция + Геометрия
-   4 вкладки                                State, SSE, PDF                     Аннотация
+   React + Recharts                         Orchestration                        Detection + Geometry
+   4 tabs                                   State, SSE, PDF                      Annotation
 ```
 
-**Логика обработки:**
+### Processing Logic
 
-1. Изображение с камеры → Backend
-2. Backend отправляет изображение + JSON конфигурации слотов → Inference
-3. Inference: YOLO детектирует транспорт (классы COCO: car, motorcycle, bus, truck)
-4. Для каждого слота: `overlap = Area(slot ∩ vehicle) / Area(slot)`. Если overlap ≥ 0.40 → occupied
-5. Результат (метрики + аннотированное изображение) → Backend → Frontend
+1. A camera image is sent to the Backend.
+2. The Backend forwards the image together with the slot configuration JSON to the Inference service.
+3. The Inference service uses YOLO to detect vehicles (COCO classes: `car`, `motorcycle`, `bus`, `truck`).
+4. For each parking slot, the system computes:
 
-Нейросеть используется только для детекции транспорта. Занятость слотов определяется алгоритмически — это позволяет адаптировать систему к новым парковкам без переобучения модели (достаточно обновить CSV-конфигурацию).
+   `overlap = Area(slot ∩ vehicle) / Area(slot)`
+
+   If `overlap ≥ 0.40`, the slot is marked as `occupied`.
+5. The result (metrics + annotated image) is returned to the Backend and then to the Frontend.
+
+The neural network is used only for vehicle detection. Slot occupancy is determined algorithmically, which allows the system to adapt to new parking layouts without retraining the model; only the CSV slot configuration needs to be updated.
 
 ---
 
-## Финальная модель и параметры
+## Final Model and Parameters
 
-| Параметр | Значение |
+| Parameter | Value |
 |---|---|
-| Модель | YOLOv5mu (pretrained COCO) |
+| Model | YOLOv5mu (pretrained on COCO) |
 | imgsz | 960 |
 | det_conf | 0.02 |
 | det_iou (NMS) | 0.50 |
 | slot_overlap_thr | 0.40 |
 
-**Метрики на тестовой выборке (25 872 слот-предсказания):**
+### Test Set Metrics (25,872 slot predictions)
 
-| Метрика | Значение |
+| Metric | Value |
 |---|---|
 | Accuracy | 0.9842 |
 | Precision | 0.9829 |
 | Recall | 0.9890 |
 | F1 | 0.9860 |
 
-Параметры подобраны в серии из 38 экспериментов (10 моделей, 5 значений imgsz, подбор conf и threshold). Подробности — в [docs/lab3_report.md](docs/lab3_report.md) и [notebooks/experiments.ipynb](notebooks/experiments.ipynb).
+The parameters were selected through a series of 38 experiments covering 10 models, 5 `imgsz` values, and threshold tuning. See `docs/lab3_report.md` and `notebooks/experiments.ipynb` for details.
 
 ---
 
-## Запуск
+## Getting Started
 
-### Требования
+### Requirements
 
-- Docker и docker-compose
-- NVIDIA GPU + nvidia-docker (опционально; без GPU модель работает на CPU)
+- Docker and Docker Compose
+- NVIDIA GPU + NVIDIA Container Toolkit (optional; the model can also run on CPU)
 
-### Быстрый старт
+### Quick Start
 
 ```bash
 docker-compose up --build
 ```
 
-После запуска:
+After startup, the following services are available:
 
-| Сервис | URL |
+| Service | URL |
 |---|---|
-| Web-интерфейс | http://localhost:3000 |
+| Web UI | http://localhost:3000 |
 | Backend API (Swagger) | http://localhost:8001/docs |
 | Inference API (Swagger) | http://localhost:8000/docs |
-| Prometheus-метрики | http://localhost:8001/prometheus |
-| Системные метрики (JSON) | http://localhost:8001/system_metrics |
-| Health check (backend) | http://localhost:8001/health |
-| Health check (inference) | http://localhost:8000/health |
+| Prometheus metrics | http://localhost:8001/prometheus |
+| System metrics (JSON) | http://localhost:8001/system_metrics |
+| Backend health check | http://localhost:8001/health |
+| Inference health check | http://localhost:8000/health |
 
-### Примеры API-запросов
+---
+
+## API Examples
 
 ```bash
-# Список камер
+# List available cameras
 curl http://localhost:8001/cameras
 
-# Обработка одного изображения
+# Process a single image
 curl -X POST http://localhost:8001/process_image \
   -F "camera_label=camera5" \
   -F "image=@path/to/image.jpg"
 
-# Запуск симуляции (обработка data/day1/ по всем камерам)
+# Start simulation (processes data/day1/ for all cameras)
 curl -X POST http://localhost:8001/simulation/start \
   -F "interval_sec=5.0"
 
-# Остановка симуляции
+# Stop simulation
 curl -X POST http://localhost:8001/simulation/stop
 
-# Скачать PDF-отчёт
+# Download PDF report
 curl -o report.pdf "http://localhost:8001/report/pdf?camera_label=all&source=simulation"
 
-# Получить бизнес-метрики (occupancy по камерам)
+# Get business metrics (occupancy by camera)
 curl http://localhost:8001/metrics
 
-# Получить системные метрики (latency, ошибки, uptime)
+# Get system metrics (latency, errors, uptime)
 curl http://localhost:8001/system_metrics
 ```
 
-### Взаимодействие через UI
+---
 
-Откройте http://localhost:3000 — четыре вкладки:
+## UI Overview
 
-- **Интерактив** — загрузите изображение, выберите камеру, нажмите «Обработать». Результат: карточки метрик (total/occupied/free/%), аннотированное фото, таблица per_slot.
-- **Симуляция** — нажмите Start. Система последовательно обрабатывает кадры из data/day1/ по всем 9 камерам с интервалом 5 секунд. Live-картинка и метрики обновляются через SSE. Переключение камер — в селекторе.
-- **Метрики** — графики occupancy% по камере и агрегированный по всей парковке (Recharts). Настройка PDF-отчёта (камера, источник, число точек) и скачивание.
-- **Мониторинг** — системный дашборд с auto-refresh: uptime, total requests, errors, avg/p95 latency, график latency по времени, распределение по бакетам, запросы по камерам.
+Open `http://localhost:3000` to access the interface. It contains four tabs:
+
+- **Interactive** — upload an image, choose a camera, and run inference. The result includes metric cards (`total`, `occupied`, `free`, `% occupancy`), an annotated image, and a `per_slot` table.
+- **Simulation** — click **Start** to process frames from `data/day1/` sequentially for all 9 cameras with a 5-second interval. Live images and metrics are updated through SSE. Cameras can be switched via the selector.
+- **Metrics** — occupancy charts per camera and aggregated for the whole parking lot (Recharts), plus PDF report configuration and download.
+- **Monitoring** — system dashboard with auto-refresh: uptime, total requests, errors, average/p95 latency, latency-over-time chart, bucketed distribution, and per-camera request breakdown.
 
 ---
 
-## Мониторинг
+## Monitoring
 
-**Structured logging** — каждый запрос логируется: timestamp, camera_label, latency_ms, status, количество детекций. Формат JSON.
+### Structured Logging
 
-**Prometheus** — эндпоинт `/prometheus` экспортирует стандартные метрики FastAPI (http_requests_total, http_request_duration_seconds, http_requests_in_progress) через prometheus-fastapi-instrumentator.
+Each request is logged in JSON format with fields such as timestamp, `camera_label`, `latency_ms`, status, and number of detections.
 
-**Системные метрики** — эндпоинт `/system_metrics` возвращает агрегированные данные: total_requests, total_errors, uptime_sec, avg_latency_ms, p95_latency_ms, разбивка по камерам. Используется вкладкой «Мониторинг» в UI.
+### Prometheus
 
-**Health checks** — `/health` на backend и inference. Docker healthcheck перезапускает контейнер при 3 неудачных проверках.
+The `/prometheus` endpoint exports standard FastAPI metrics (`http_requests_total`, `http_request_duration_seconds`, `http_requests_in_progress`) via `prometheus-fastapi-instrumentator`.
 
----
+### System Metrics
 
-## Данные и конфигурация
+The `/system_metrics` endpoint returns aggregated values such as `total_requests`, `total_errors`, `uptime_sec`, `avg_latency_ms`, `p95_latency_ms`, and a per-camera breakdown. These values are used by the **Monitoring** tab in the UI.
 
-**Датасет:** CNRPark+EXT ([cnrpark.it](http://cnrpark.it/)) — 9 камер, 164 парковочных места, ~150 000 размеченных патчей, съёмка ноябрь 2015 — февраль 2016 в различных условиях (SUNNY/OVERCAST/RAINY).
+### Health Checks
 
-**Конфигурации камер** (`backend/configs/camera1.csv` ... `camera9.csv`): координаты каждого парковочного места в формате `SlotId,X,Y,W,H` (пиксели в разрешении 2592×1944). Всего 320 слотов по 9 камерам.
-
-**Данные для симуляции** (`data/day1/`): один день наблюдений, организованный по камерам. Каждая подпапка содержит последовательность JPEG-кадров.
+Both Backend and Inference expose `/health` endpoints. Docker health checks restart containers after three consecutive failed probes.
 
 ---
 
-## Документация
+## Data and Configuration
 
-Отчёты по лабораторным работам:
+**Dataset:** CNRPark+EXT (`cnrpark.it`) — 9 cameras, 164 physical parking spaces, approximately 150,000 labeled patches, recorded from November 2015 to February 2016 under multiple weather conditions (`SUNNY`, `OVERCAST`, `RAINY`).
 
-- [ЛР1 — Постановка задачи и высокоуровневое проектирование](docs/lab1_report.md)
-- [ЛР2 — Валидация, воспроизводимость, масштабируемость](docs/lab2_report.md)
-- [ЛР3 — Моделирование, эксперименты и анализ ошибок](docs/lab3_report.md)
-- [ЛР4 — Интеграция, мониторинг и контейнеризация](docs/lab4_report.md)
+**Camera configurations** (`backend/configs/camera1.csv` ... `camera9.csv`) contain parking slot coordinates in the format:
 
-Ноутбук экспериментов: [notebooks/experiments.ipynb](notebooks/experiments.ipynb)
+`SlotId,X,Y,W,H`
+
+Coordinates are specified in pixels for the original `2592×1944` resolution. In total, the project uses 320 slots across 9 cameras.
+
+**Simulation data** (`data/day1/`) contains one observation day organized by camera, where each subfolder stores a sequence of JPEG frames.
 
 ---
 
-## Ссылки
+## Documentation
 
-1. Amato G. et al. "Deep learning for decentralized parking lot occupancy detection." Expert Systems with Applications, 72, 327–334, 2017.
-2. CNRPark+EXT Dataset — http://cnrpark.it/
-3. Ultralytics YOLO — https://github.com/ultralytics/ultralytics
-4. FastAPI — https://fastapi.tiangolo.com/
-5. Next.js — https://nextjs.org/
+Laboratory reports:
+
+- `docs/lab1_report.md` — Problem statement and high-level design
+- `docs/lab2_report.md` — Validation, reproducibility, and scalability
+- `docs/lab3_report.md` — Modeling, experiments, and error analysis
+- `docs/lab4_report.md` — Integration, inference, monitoring, and containerization
+
+Experiment notebook:
+
+- `notebooks/experiments.ipynb`
+
+---
+
+## References
+
+1. Amato, G. et al. *Deep learning for decentralized parking lot occupancy detection.* Expert Systems with Applications, 72, 327–334, 2017.
+2. CNRPark+EXT Dataset — `http://cnrpark.it/`
+3. Ultralytics YOLO — `https://github.com/ultralytics/ultralytics`
+4. FastAPI — `https://fastapi.tiangolo.com/`
+5. Next.js — `https://nextjs.org/`
